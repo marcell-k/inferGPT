@@ -1,0 +1,63 @@
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True, slots=True)
+class Tensor:
+    shape: tuple[int, ...]
+    values: list[float]
+
+    def row(self, i: int) -> list[float]:
+        d = self.shape[1]
+        return self.values[i * d : (i + 1) * d]
+
+    def at(self, i: int, j: int) -> float:
+        return self.values[i * self.shape[1] + j]
+
+    def slice_cols(self, start: int, stop: int) -> Tensor:
+        m, n = self.shape
+        out: list[float] = []
+        for i in range(m):
+            out.extend(self.values[i * n + start : i * n + stop])
+        return Tensor((m, stop - start), out)
+
+    def add_bias(self, bias: Tensor) -> Tensor:
+        m, n = self.shape
+        if bias.shape != (n,):
+            raise ValueError(f"bias shape {bias.shape} doesn't match {n} columns")
+        b = bias.values
+        return Tensor((m, n), [self.values[i * n + j] + b[j] for i in range(m) for j in range(n)])
+
+    @property
+    def T(self) -> Tensor:
+        """Transpose: (rows, cols) -> (cols, rows)."""
+        m, n = self.shape
+        out = [0.0] * (m * n)
+        for i in range(m):
+            for j in range(n):
+                out[j * m + i] = self.values[i * n + j]
+        return Tensor((n, m), out)
+
+    def __matmul__(self, other: object) -> Tensor:
+        if not isinstance(other, Tensor):
+            return NotImplemented
+        m, k = self.shape
+        k2, n = other.shape
+        if k != k2:
+            raise ValueError(f"shape mismatch: {self.shape} @ {other.shape}")
+
+        a, b = self.values, other.values
+        out = [0.0] * (m * n)
+        for i in range(m):
+            for p in range(k):
+                a_ip = a[i * k + p]
+                b_row = p * n
+                o_row = i * n
+                for j in range(n):
+                    out[o_row + j] += a_ip * b[b_row + j]
+        return Tensor((m, n), out)
+
+    def __repr__(self) -> str:
+        n = 5
+        head = ", ".join(f"{v:.4f}" for v in self.values[:n])
+        more = ", ..." if len(self.values) > n else ""
+        return f"Tensor(shape={self.shape}, values=[{head}{more}])"
