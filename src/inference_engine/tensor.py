@@ -62,6 +62,16 @@ class Tensor:
         more = ", ..." if len(self.values) > n else ""
         return f"Tensor(shape={self.shape}, values=[{head}{more}])"
 
+    @classmethod
+    def from_rows(cls, rows: list[list[float]]) -> Tensor:
+        """Build a 2-D tensor from JSON-style rows."""
+        if not rows:
+            return cls((0, 0), [])
+        width = len(rows[0])
+        if any(len(row) != width for row in rows):
+            raise ValueError("all rows must have the same length")
+        return cls((len(rows), width), [float(v) for row in rows for v in row])
+
 
 def input_embeddings(tensors: dict[str, Tensor], tokens: list[int]) -> Tensor:
     """Hidden state at layer 0, often called residual stream."""

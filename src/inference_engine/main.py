@@ -20,6 +20,12 @@ def main():
     embed_parser.add_argument("--path", default="gpt2/model.safetensors")
     embed_parser.add_argument("--tokens", required=True)
 
+    attn_parser = subparsers.add_parser("attn")
+    attn_parser.add_argument("model", default="gpt2/model.safetensors")
+    attn_parser.add_argument("config", default="gpt2/config.json")
+    attn_parser.add_argument("layer", type=int)
+    attn_parser.add_argument("input")
+
     args = parser.parse_args()
 
     match args.command:
@@ -32,6 +38,16 @@ def main():
             from inference_engine.commands import embed_command
 
             embed_command(load_tensors(Path(args.path)), parse_tokens(args.tokens))
+
+        case "attn":
+            from inference_engine.commands import attn_command
+
+            attn_command(
+                load_tensors(Path(args.model)),
+                args.config,
+                args.layer,
+                args.input,
+            )
 
 
 if __name__ == "__main__":
