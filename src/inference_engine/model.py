@@ -9,10 +9,23 @@ def attention(
     c_attn_b: Tensor,
     c_proj_w: Tensor,
     c_proj_b: Tensor,
+    n_heads: int,
 ) -> Tensor:
+    _, d = x.shape
+    if d % n_heads != 0:
+        raise ValueError(f"d={d} not divisible by n_heads={n_heads}")
+    d_head = d // n_heads
     qkv = (x @ c_attn_w).add_bias(c_attn_b)  # (seq, 3d)
     q, k, v = split_qkv(qkv)  # each (seq, d)
-    merged = causal_attention(q, k, v)  # (seq, d)
+
+    outputs = []
+    for h in range(n_heads):
+        lo, hi = h * d_head, (h + 1) * d_head
+        outputs.append(
+            causal_attention(q.slice_cols(lo, hi), k.slice_cols(lo, hi), v.slice_cols(lo, hi))
+        )  # each (seq, d_head)
+
+    merged = concat_cols(outputs)  # (seq, d)
     return (merged @ c_proj_w).add_bias(c_proj_b)
 
 
@@ -55,3 +68,13 @@ def softmax_rows(t: Tensor) -> Tensor:
         total = sum(exps)
         out.extend(e / total for e in exps)
     return Tensor(t.shape, out)
+
+
+def concat_cols(tensors: list[Tensor]) -> Tensor:
+    m = tensors[0].shape[0]
+    out: list[float] = []
+    for i in range(m):
+        for t in tensors:
+            n = t.shape[1]
+            out.extend(t.values[i * n : (i + 1) * n])
+    return Tensor((m, sum(t.shape[1] for t in tensors)), out)
