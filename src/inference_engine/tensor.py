@@ -61,3 +61,17 @@ class Tensor:
         head = ", ".join(f"{v:.4f}" for v in self.values[:n])
         more = ", ..." if len(self.values) > n else ""
         return f"Tensor(shape={self.shape}, values=[{head}{more}])"
+
+
+def input_embeddings(tensors: dict[str, Tensor], tokens: list[int]) -> Tensor:
+    """Hidden state at layer 0, often called residual stream."""
+    wte = tensors["wte.weight"]
+    wpe = tensors["wpe.weight"]
+    d = wte.shape[1]
+
+    values: list[float] = []
+    for i, tok in enumerate(tokens):
+        token_vector = wte.values[tok * d : (tok + 1) * d]
+        position_vector = wpe.values[i * d : (i + 1) * d]
+        values.extend(t + p for t, p in zip(token_vector, position_vector, strict=True))
+    return Tensor(shape=(len(tokens), d), values=values)
