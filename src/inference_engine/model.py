@@ -4,18 +4,13 @@ from inference_engine.tensor import Tensor
 
 
 def attention(
-    x: Tensor,
-    c_attn_w: Tensor,
-    c_attn_b: Tensor,
-    c_proj_w: Tensor,
-    c_proj_b: Tensor,
-    n_heads: int,
+    x: Tensor, c_attn_w: Tensor, c_attn_b: Tensor, c_proj_w: Tensor, c_proj_b: Tensor, n_heads: int
 ) -> Tensor:
     _, d = x.shape
     if d % n_heads != 0:
         raise ValueError(f"d={d} not divisible by n_heads={n_heads}")
     d_head = d // n_heads
-    qkv = (x @ c_attn_w).add_bias(c_attn_b)  # (seq, 3d)
+    qkv = x @ c_attn_w + c_attn_b  # (seq, 3d)
     q, k, v = split_qkv(qkv)  # each (seq, d)
 
     outputs = []
@@ -26,7 +21,22 @@ def attention(
         )  # each (seq, d_head)
 
     merged = concat_cols(outputs)  # (seq, d)
-    return (merged @ c_proj_w).add_bias(c_proj_b)
+    return merged @ c_proj_w + c_proj_b
+
+
+def block(
+    x: Tensor,
+    ln_1_w: Tensor,
+    ln_1_b: Tensor,
+    c_attn_w: Tensor,
+    c_attn_b: Tensor,
+    c_proj_w: Tensor,
+    c_proj_b: Tensor,
+    n_heads: int,
+) -> Tensor:
+    """One GPT-2 block: attention on a normalized copy, added back onto x."""
+    normalized = layer_norm_row(x, ln_1_w, ln_1_b)
+    return x + attention(normalized, c_attn_w, c_attn_b, c_proj_w, c_proj_b, n_heads)
 
 
 def causal_attention(q: Tensor, k: Tensor, v: Tensor) -> Tensor:
@@ -35,6 +45,41 @@ def causal_attention(q: Tensor, k: Tensor, v: Tensor) -> Tensor:
     scores = scale(q @ k.T, 1 / math.sqrt(d_head))  # (seq, seq)
     weights = softmax_rows(causal_mask(scores))
     return weights @ v
+
+
+def softmax_rows(tensor: Tensor) -> Tensor:
+    m, _n = tensor.shape
+    out: list[float] = []
+    for i in range(m):
+        row = tensor.row(i)
+        peak = max(row)  # subtract max for numerical stability
+        exps = [math.exp(x - peak) for x in row]  # exp(-inf - peak) = 0.0
+        total = sum(exps)
+        out.extend(e / total for e in exps)
+    return Tensor(tensor.shape, out)
+
+
+def layer_norm_row(tensor: Tensor, weight: Tensor, bias: Tensor) -> Tensor:
+    """Normalize each row to mean 0 and variance 1, then scale and shift it."""
+    m, n = tensor.shape
+    if weight.shape != (n,) or bias.shape != (n,):
+        raise ValueError(f"layer norm weight/bias must have shape ({n},)")
+    out: list[float] = []
+    eps = 0.00001
+    for i in range(m):
+        row = tensor.row(i)
+        mean = sum(row) / n
+        var = sum((x - mean) ** 2 for x in row) / n
+        out.extend(
+            (x - mean) / math.sqrt(var + eps) * weight.values[j] + bias.values[j]
+            for j, x in enumerate(row)
+        )
+    return Tensor(tensor.shape, out)
+
+
+# --- helpers ---
+def gelu(x: float) -> float:
+    return 0.5 * x * (1 + math.tanh(math.sqrt(2 / math.pi) * (x + 0.044715 * math.pow(x, 3))))
 
 
 def split_qkv(qkv: Tensor) -> tuple[Tensor, Tensor, Tensor]:
@@ -49,27 +94,6 @@ def scale(t: Tensor, factor: float) -> Tensor:
     return Tensor(t.shape, [x * factor for x in t.values])
 
 
-def causal_mask(scores: Tensor) -> Tensor:
-    m, n = scores.shape
-    values = list(scores.values)
-    for i in range(m):
-        for j in range(i + 1, n):  # future positions
-            values[i * n + j] = float("-inf")
-    return Tensor(scores.shape, values)
-
-
-def softmax_rows(t: Tensor) -> Tensor:
-    m, n = t.shape
-    out: list[float] = []
-    for i in range(m):
-        row = t.values[i * n : (i + 1) * n]
-        peak = max(row)  # subtract max for numerical stability
-        exps = [math.exp(x - peak) for x in row]  # exp(-inf - peak) = 0.0
-        total = sum(exps)
-        out.extend(e / total for e in exps)
-    return Tensor(t.shape, out)
-
-
 def concat_cols(tensors: list[Tensor]) -> Tensor:
     m = tensors[0].shape[0]
     out: list[float] = []
@@ -78,3 +102,12 @@ def concat_cols(tensors: list[Tensor]) -> Tensor:
             n = t.shape[1]
             out.extend(t.values[i * n : (i + 1) * n])
     return Tensor((m, sum(t.shape[1] for t in tensors)), out)
+
+
+def causal_mask(scores: Tensor) -> Tensor:
+    m, n = scores.shape
+    values = list(scores.values)
+    for i in range(m):
+        for j in range(i + 1, n):  # future positions
+            values[i * n + j] = float("-inf")
+    return Tensor(scores.shape, values)

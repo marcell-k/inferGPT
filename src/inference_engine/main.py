@@ -21,10 +21,16 @@ def main():
     embed_parser.add_argument("--tokens", required=True)
 
     attn_parser = subparsers.add_parser("attn")
-    attn_parser.add_argument("model", default="gpt2/model.safetensors")
-    attn_parser.add_argument("config", default="gpt2/config.json")
+    attn_parser.add_argument("--model", default="gpt2/model.safetensors")
+    attn_parser.add_argument("--config", default="gpt2/config.json")
     attn_parser.add_argument("layer", type=int)
     attn_parser.add_argument("input")
+
+    block_parser = subparsers.add_parser("block")
+    block_parser.add_argument("--model", default="gpt2/model.safetensors")
+    block_parser.add_argument("--config", default="gpt2/config.json")
+    block_parser.add_argument("--layer", type=int, required=True)
+    block_parser.add_argument("--input", required=True)
 
     args = parser.parse_args()
 
@@ -42,12 +48,12 @@ def main():
         case "attn":
             from inference_engine.commands import attn_command
 
-            attn_command(
-                load_tensors(Path(args.model)),
-                args.config,
-                args.layer,
-                args.input,
-            )
+            attn_command(load_tensors(Path(args.model)), args.config, args.layer, args.input)
+
+        case "block":
+            from inference_engine.commands import block_command
+
+            block_command(load_tensors(Path(args.model)), args.config, args.layer, args.input)
 
 
 if __name__ == "__main__":

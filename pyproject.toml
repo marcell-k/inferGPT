@@ -5,9 +5,7 @@ description = "Add your description here"
 readme = "README.md"
 authors = [{ name = "Kele98-star", email = "kele.marcell.mail@gmail.com" }]
 requires-python = ">=3.15"
-dependencies = [
-    "numpy>=2.5.5",
-]
+dependencies = ["numpy>=2.5.5"]
 
 [project.scripts]
 inference-engine = "inference_engine.main:main"

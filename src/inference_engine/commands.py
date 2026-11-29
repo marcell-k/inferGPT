@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from inference_engine.model import attention
+from inference_engine.model import attention, block
 from inference_engine.tensor import Tensor, input_embeddings
 
 
@@ -37,8 +37,37 @@ def attn_command(tensors: dict[str, Tensor], config_path: str, layer: int, input
         n_heads=n_heads,
     )
 
-    m, n = out.shape
-    print(json.dumps([[out.values[i * n + j] for j in range(n)] for i in range(m)]))
+    print_rows(out)
+
+
+def block_command(
+    tensors: dict[str, Tensor], config_path: str, layer: int, input_path: str
+) -> None:
+    """Run one transformer block over the rows in input.json and print the result."""
+    config = json.loads(Path(config_path).read_text())
+    n_heads = int(config["n_head"])
+
+    rows = json.loads(Path(input_path).read_text())
+    x = Tensor.from_rows(rows)
+
+    p = f"h.{layer}."
+    out = block(
+        x,
+        tensors[p + "ln_1.weight"],
+        tensors[p + "ln_1.bias"],
+        tensors[p + "attn.c_attn.weight"],
+        tensors[p + "attn.c_attn.bias"],
+        tensors[p + "attn.c_proj.weight"],
+        tensors[p + "attn.c_proj.bias"],
+        n_heads=n_heads,
+    )
+
+    print_rows(out)
+
+
+def print_rows(tensor: Tensor) -> None:
+    m, n = tensor.shape
+    print(json.dumps([[tensor.values[i * n + j] for j in range(n)] for i in range(m)]))
 
 
 def embed_command(tensors: dict[str, Tensor], tokens: list[int]) -> None:

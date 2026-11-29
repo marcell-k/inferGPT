@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from typing import overload
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,12 +21,41 @@ class Tensor:
             out.extend(self.values[i * n + start : i * n + stop])
         return Tensor((m, stop - start), out)
 
-    def add_bias(self, bias: Tensor) -> Tensor:
-        m, n = self.shape
-        if bias.shape != (n,):
-            raise ValueError(f"bias shape {bias.shape} doesn't match {n} columns")
-        b = bias.values
-        return Tensor((m, n), [self.values[i * n + j] + b[j] for i in range(m) for j in range(n)])
+    @overload
+    def __add__(self, other: float) -> Tensor: ...
+    @overload
+    def __add__(self, other: Tensor) -> Tensor: ...
+    def __add__(self, other: float | Tensor) -> Tensor:
+        if isinstance(other, float):
+            return Tensor(self.shape, [v + other for v in self.values])
+
+        if isinstance(other, Tensor):
+            m, n = self.shape
+            if other.shape != (n,):
+                raise ValueError(f"bias shape {other.shape} doesn't match {n} columns")
+            b = other.values
+            return Tensor(
+                (m, n), [self.values[i * n + j] + b[j] for i in range(m) for j in range(n)]
+            )
+
+        return NotImplemented
+
+    @overload
+    def __mul__(self, other: float) -> Tensor: ...
+    @overload
+    def __mul__(self, other: Tensor) -> Tensor: ...
+    def __mul__(self, other: float | Tensor) -> Tensor:
+        if isinstance(other, float):
+            return Tensor(self.shape, [a * other for a in self.values])
+
+        if isinstance(other, Tensor):
+            if self.shape != other.shape:
+                raise ValueError(f"shape mismatch: {self.shape} + {other.shape}")
+            return Tensor(
+                self.shape, [a * b for a, b in zip(self.values, other.values, strict=True)]
+            )
+
+        return NotImplemented
 
     @property
     def T(self) -> Tensor:
