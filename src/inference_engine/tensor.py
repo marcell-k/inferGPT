@@ -30,6 +30,13 @@ class Tensor:
             return Tensor(self.shape, [v + other for v in self.values])
 
         if isinstance(other, Tensor):
+            if self.shape == other.shape:
+                # Same-shape elementwise add, used for residual connections.
+                return Tensor(
+                    self.shape, [a + b for a, b in zip(self.values, other.values, strict=True)]
+                )
+
+            # Otherwise `other` is a per-column bias: (n,) broadcast over (m, n).
             m, n = self.shape
             if other.shape != (n,):
                 raise ValueError(f"bias shape {other.shape} doesn't match {n} columns")

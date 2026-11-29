@@ -24,19 +24,43 @@ def attention(
     return merged @ c_proj_w + c_proj_b
 
 
+def mlp(
+    x: Tensor,
+    ln_2_w: Tensor,
+    ln_2_b: Tensor,
+    fc_w: Tensor,
+    fc_b: Tensor,
+    mlp_proj_w: Tensor,
+    mlp_proj_b: Tensor,
+) -> Tensor:
+    """One GPT-2 MLP sublayer: layer norm, c_fc + GELU, c_proj, residual add."""
+    h = layer_norm_row(x, ln_2_w, ln_2_b)  # (seq, n_embd)
+    h = h @ fc_w + fc_b  # (seq, 4 * n_embd)
+    h = Tensor(h.shape, [gelu(v) for v in h.values])  # (seq, 4 * n_embd)
+    return x + (h @ mlp_proj_w + mlp_proj_b)  # (seq, n_embd)
+
+
 def block(
     x: Tensor,
     ln_1_w: Tensor,
     ln_1_b: Tensor,
-    c_attn_w: Tensor,
-    c_attn_b: Tensor,
-    c_proj_w: Tensor,
-    c_proj_b: Tensor,
+    attn_w: Tensor,
+    attn_b: Tensor,
+    attn_proj_w: Tensor,
+    attn_proj_b: Tensor,
+    ln_2_w: Tensor,
+    ln_2_b: Tensor,
+    fc_w: Tensor,
+    fc_b: Tensor,
+    mlp_proj_w: Tensor,
+    mlp_proj_b: Tensor,
     n_heads: int,
 ) -> Tensor:
-    """One GPT-2 block: attention on a normalized copy, added back onto x."""
-    normalized = layer_norm_row(x, ln_1_w, ln_1_b)
-    return x + attention(normalized, c_attn_w, c_attn_b, c_proj_w, c_proj_b, n_heads)
+    """One GPT-2 block: attention then MLP, each on a normalized copy with a residual add."""
+    x = x + attention(
+        layer_norm_row(x, ln_1_w, ln_1_b), attn_w, attn_b, attn_proj_w, attn_proj_b, n_heads
+    )  # (seq, n_embd)
+    return mlp(x, ln_2_w, ln_2_b, fc_w, fc_b, mlp_proj_w, mlp_proj_b)  # (seq, n_embd)
 
 
 def causal_attention(q: Tensor, k: Tensor, v: Tensor) -> Tensor:

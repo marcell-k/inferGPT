@@ -59,6 +59,12 @@ def block_command(
         tensors[p + "attn.c_attn.bias"],
         tensors[p + "attn.c_proj.weight"],
         tensors[p + "attn.c_proj.bias"],
+        tensors[p + "ln_2.weight"],
+        tensors[p + "ln_2.bias"],
+        tensors[p + "mlp.c_fc.weight"],
+        tensors[p + "mlp.c_fc.bias"],
+        tensors[p + "mlp.c_proj.weight"],
+        tensors[p + "mlp.c_proj.bias"],
         n_heads=n_heads,
     )
 
