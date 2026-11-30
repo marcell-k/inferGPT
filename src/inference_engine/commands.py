@@ -2,7 +2,10 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
+
 from inference_engine.model import (
+    LayerCache,
     attention,
     block,
     compute_logits,
@@ -22,7 +25,7 @@ def inspect_command(tensors: dict[str, Tensor]) -> None:
             {
                 "name": name,
                 "shape": tensor.shape,
-                "first": list(tensor.values[:4]),
+                "first": tensor.values.ravel()[:4].tolist(),
             }
         )
     print(json.dumps(summaries))
@@ -37,12 +40,11 @@ def attn_command(tensors: dict[str, Tensor], config_path: str, layer: int, input
     x = Tensor.from_rows(rows)
 
     p = f"h.{layer}.attn."
-    keys: list[list[float]] = [[] for _ in range(n_heads)]
-    values: list[list[float]] = [[] for _ in range(n_heads)]
+    seq, d = x.shape
+    cache = LayerCache.empty(n_heads, d // n_heads, seq)
     out = attention(
         x,
-        keys,
-        values,
+        cache,
         tensors[p + "c_attn.weight"],
         tensors[p + "c_attn.bias"],
         tensors[p + "c_proj.weight"],
@@ -50,7 +52,7 @@ def attn_command(tensors: dict[str, Tensor], config_path: str, layer: int, input
         n_heads=n_heads,
     )
 
-    print_rows(out)
+    print(json.dumps(out.values.tolist()))
 
 
 def block_command(
@@ -64,12 +66,11 @@ def block_command(
     x = Tensor.from_rows(rows)
 
     p = f"h.{layer}."
-    keys: list[list[float]] = [[] for _ in range(n_heads)]
-    values: list[list[float]] = [[] for _ in range(n_heads)]
+    seq, d = x.shape
+    cache = LayerCache.empty(n_heads, d // n_heads, seq)
     out = block(
         x,
-        keys,
-        values,
+        cache,
         tensors[p + "ln_1.weight"],
         tensors[p + "ln_1.bias"],
         tensors[p + "attn.c_attn.weight"],
@@ -85,13 +86,13 @@ def block_command(
         n_heads=n_heads,
     )
 
-    print_rows(out)
+    print(json.dumps(out.values.tolist()))
 
 
 def logits_command(tensors: dict[str, Tensor], config_path: str, tokens: list[int]) -> None:
     config = json.loads(Path(config_path).read_text())
     logits = compute_logits(tensors, config, tokens)
-    print(json.dumps(logits))
+    print(json.dumps(logits.tolist()))
 
 
 def generate_command(
@@ -112,9 +113,9 @@ def generate_command(
 
     new_ids: list[int] = []
     for step in range(count):
-        scores = logits_from_hidden(rows.row(rows.shape[0] - 1), tensors)
+        scores = logits_from_hidden(rows.row(-1), tensors)
         if temperature is None:
-            best = scores.index(max(scores))  # greedy, lower id wins ties
+            best = int(np.argmax(scores))  # greedy, first max = lower id wins ties
         else:
             best = sample_token(scores, float(temperature), top_p, randoms[step])
         new_ids.append(best)
@@ -127,11 +128,6 @@ def generate_command(
         rows = run_blocks(input_embeddings(tensors, [best], start=position), tensors, config, cache)
 
     print(json.dumps(new_ids))
-
-
-def print_rows(tensor: Tensor) -> None:
-    m, n = tensor.shape
-    print(json.dumps([[tensor.values[i * n + j] for j in range(n)] for i in range(m)]))
 
 
 def embed_command(tensors: dict[str, Tensor], tokens: list[int]) -> None:

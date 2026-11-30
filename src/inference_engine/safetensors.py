@@ -1,11 +1,12 @@
 import json
 import struct
 from pathlib import Path
-from typing import Literal
+
+import numpy as np
 
 from inference_engine.tensor import Tensor
 
-type DType = Literal["F32", "I32"]
+DTYPES = {"F32": np.float32, "I32": np.int32}
 
 
 def load_tensors(path: Path) -> dict[str, Tensor]:
@@ -25,13 +26,9 @@ def load_tensors(path: Path) -> dict[str, Tensor]:
         shape = tuple(int(x) for x in info["shape"])
         # A view of the file's bytes as numbers. It doesn't copy them, so even
         # GPT-2's 548 MB of weights fit in memory.
-        match info["dtype"]:
-            case "F32":
-                # tensors[name] = {"dtype": "F32", "shape": shape, "values": raw.cast("f")}
-                tensors[name] = Tensor(shape, raw.cast("f"))
-            case "I32":
-                # tensors[name] = {"dtype": "I32", "shape": shape, "values": raw.cast("i")}
-                tensors[name] = Tensor(shape, raw.cast("i"))
-            case other:
-                raise ValueError(f"unsupported dtype {other}")
+        dtype = DTYPES.get(info["dtype"])
+        if dtype is None:
+            raise ValueError(f"unsupported dtype {info['dtype']}")
+        arr = np.frombuffer(raw, dtype=dtype).reshape(shape)
+        tensors[name] = Tensor(shape, arr)
     return tensors

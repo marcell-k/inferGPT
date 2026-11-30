@@ -1,54 +1,64 @@
 import math
+from dataclasses import dataclass
 
-from inference_engine.tensor import Tensor, input_embeddings
+import numpy as np
 
-type LayerCache = tuple[list[list[float]], list[list[float]]]
+from inference_engine.tensor import Array, Tensor, input_embeddings
+
+
+@dataclass(slots=True)
+class LayerCache:
+    """Preallocated per-head keys/values. `length` = filled positions."""
+
+    k: Array  # (n_heads, max_seq, d_head)
+    v: Array
+    length: int = 0
+
+    @classmethod
+    def empty(cls, n_heads: int, d_head: int, max_seq: int) -> LayerCache:
+        shape = (n_heads, max_seq, d_head)
+        return cls(np.zeros(shape, np.float32), np.zeros(shape, np.float32))
+
+
 type KVCache = list[LayerCache]
 
 
 def empty_cache(config: dict[str, str]) -> KVCache:
-    """One pair of per-head key/value lists for each layer."""
-    n_layer = int(config["n_layer"])
     n_heads = int(config["n_head"])
-    return [([[] for _ in range(n_heads)], [[] for _ in range(n_heads)]) for _ in range(n_layer)]
+    d_head = int(config["n_embd"]) // n_heads
+    max_seq = int(config["n_positions"])
+    return [LayerCache.empty(n_heads, d_head, max_seq) for _ in range(int(config["n_layer"]))]
 
 
 def attention(
     x: Tensor,
-    keys: list[list[float]],
-    values: list[list[float]],
+    cache: LayerCache,
     c_attn_w: Tensor,
     c_attn_b: Tensor,
     c_proj_w: Tensor,
     c_proj_b: Tensor,
     n_heads: int,
 ) -> Tensor:
-    _, d = x.shape
+    seq, d = x.shape
     if d % n_heads != 0:
         raise ValueError(f"d={d} not divisible by n_heads={n_heads}")
     d_head = d // n_heads
-    qkv = x @ c_attn_w + c_attn_b  # (seq, 3d)
-    q, k, v = split_qkv(qkv)  # each (seq, d)
+    start, end = cache.length, cache.length + seq
 
-    outputs = []
-    for h in range(n_heads):
-        lo, hi = h * d_head, (h + 1) * d_head
-        head_keys = keys[h]
-        head_values = values[h]
-        cache_len = len(head_keys)
+    qkv = (x @ c_attn_w + c_attn_b).values  # (seq, 3d)
+    # (seq, d) -> (n_heads, seq, d_head)
+    q, k, v = (a.reshape(seq, n_heads, d_head).transpose(1, 0, 2) for a in np.split(qkv, 3, axis=1))
+    cache.k[:, start:end] = k
+    cache.v[:, start:end] = v
+    cache.length = end
 
-        for i in range(x.shape[0]):
-            head_keys.append(k.row(i)[lo:hi])
-            head_values.append(v.row(i)[lo:hi])
+    # New rows vs every cached key, including their own. All heads in one matmul.
+    scores = q @ cache.k[:, :end].transpose(0, 2, 1) / math.sqrt(d_head)  # (h, seq, end)
+    weights = softmax(causal_mask(scores, start))
+    out = weights @ cache.v[:, :end]  # (h, seq, d_head)
 
-        # Score the new rows against every cached key, including their own.
-        all_keys = Tensor.from_rows(head_keys)
-        head_scores = scale(q.slice_cols(lo, hi) @ all_keys.T, 1 / math.sqrt(d_head))
-        weights = softmax_rows(causal_mask(head_scores, cache_len))
-        outputs.append(weights @ Tensor.from_rows(head_values))  # (seq, d_head)
-
-    merged = concat_cols(outputs)  # (seq, d)
-    return merged @ c_proj_w + c_proj_b
+    merged = out.transpose(1, 0, 2).reshape(seq, d)  # (seq, d)
+    return Tensor(merged.shape, merged) @ c_proj_w + c_proj_b
 
 
 def mlp(
@@ -63,14 +73,13 @@ def mlp(
     """One GPT-2 MLP sublayer: layer norm, c_fc + GELU, c_proj, residual add."""
     h = layer_norm_row(x, ln_2_w, ln_2_b)  # (seq, n_embd)
     h = h @ fc_w + fc_b  # (seq, 4 * n_embd)
-    h = Tensor(h.shape, [gelu(v) for v in h.values])  # (seq, 4 * n_embd)
+    h = Tensor(h.shape, gelu(h.values))  # (seq, 4 * n_embd)
     return x + (h @ mlp_proj_w + mlp_proj_b)  # (seq, n_embd)
 
 
 def block(
     x: Tensor,
-    keys: list[list[float]],
-    values: list[list[float]],
+    cache: LayerCache,
     ln_1_w: Tensor,
     ln_1_b: Tensor,
     attn_w: Tensor,
@@ -87,14 +96,7 @@ def block(
 ) -> Tensor:
     """One GPT-2 block: attention then MLP, each on a normalized copy with a residual add."""
     x = x + attention(
-        layer_norm_row(x, ln_1_w, ln_1_b),
-        keys,
-        values,
-        attn_w,
-        attn_b,
-        attn_proj_w,
-        attn_proj_b,
-        n_heads,
+        layer_norm_row(x, ln_1_w, ln_1_b), cache, attn_w, attn_b, attn_proj_w, attn_proj_b, n_heads
     )  # (seq, n_embd)
     return mlp(x, ln_2_w, ln_2_b, fc_w, fc_b, mlp_proj_w, mlp_proj_b)  # (seq, n_embd)
 
@@ -108,11 +110,9 @@ def run_blocks(
 
     for i in range(n_layer):
         p = f"h.{i}."
-        keys, values = cache[i]
         rows = block(
             rows,
-            keys,
-            values,
+            cache[i],
             tensors[p + "ln_1.weight"],
             tensors[p + "ln_1.bias"],
             tensors[p + "attn.c_attn.weight"],
@@ -131,119 +131,65 @@ def run_blocks(
     return rows
 
 
-def softmax_rows(tensor: Tensor) -> Tensor:
-    m, _n = tensor.shape
-    out: list[float] = []
-    for i in range(m):
-        row = tensor.row(i)
-        peak = max(row)  # subtract max for numerical stability
-        exps = [math.exp(x - peak) for x in row]  # exp(-inf - peak) = 0.0
-        total = sum(exps)
-        out.extend(e / total for e in exps)
-    return Tensor(tensor.shape, out)
+def softmax(a: np.ndarray, axis: int = -1) -> np.ndarray:
+    e = np.exp(a - a.max(axis=axis, keepdims=True))  # max-subtract; exp(-inf) = 0
+    return e / e.sum(axis=axis, keepdims=True)
 
 
 def layer_norm_row(tensor: Tensor, weight: Tensor, bias: Tensor) -> Tensor:
     """Normalize each row to mean 0 and variance 1, then scale and shift it."""
-    m, n = tensor.shape
+    _, n = tensor.shape
     if weight.shape != (n,) or bias.shape != (n,):
         raise ValueError(f"layer norm weight/bias must have shape ({n},)")
-    out: list[float] = []
-    eps = 0.00001
-    for i in range(m):
-        row = tensor.row(i)
-        mean = sum(row) / n
-        var = sum((x - mean) ** 2 for x in row) / n
-        out.extend(
-            (x - mean) / math.sqrt(var + eps) * weight.values[j] + bias.values[j]
-            for j, x in enumerate(row)
-        )
+    v = tensor.values
+    mean = v.mean(axis=-1, keepdims=True)
+    var = v.var(axis=-1, keepdims=True)
+    out = (v - mean) / np.sqrt(var + 1e-5) * weight.values + bias.values
     return Tensor(tensor.shape, out)
 
 
-def sample_token(logits: list[float], temperature: float, top_p: float, r: float) -> int:
+def sample_token(logits: Array, temperature: float, top_p: float, r: float) -> int:
     p = softmax_logits(logits, temperature)
 
-    # Highest probability first; lower id first on a tie. Tokens with p == 0
-    # can never be selected; dropping them makes top_p == 1 match the note.
-    order = sorted((i for i, x in enumerate(p) if x > 0), key=lambda i: (-p[i], i))
+    # Highest p first; stable sort keeps lower id first on a tie. Drop p == 0.
+    order = np.argsort(-p, kind="stable")
+    order = order[p[order] > 0]
+    cum = np.cumsum(p[order])
 
     # Nucleus: smallest prefix with cumulative >= top_p.
-    total = 0.0
-    n = 0
-    for i in order:
-        total += p[i]
-        n += 1
-        if total >= top_p:
-            break
+    n = min(int(np.searchsorted(cum, top_p, side="left")) + 1, len(order))
 
     # Sample over kept prefix. Scale r, skip renormalizing.
-    target = r * total
-    running = 0.0
-    for i in order[:n]:
-        running += p[i]
-        if running > target:  # strict >, per spec
-            return i
-    return order[n - 1]  # guard for r near 1.0
+    target = r * cum[n - 1]
+    idx = int(np.searchsorted(cum[:n], target, side="right"))  # first cum > target
+    return int(order[min(idx, n - 1)])  # clamp for r near 1.0
 
 
 # --- helpers ---
-def gelu(x: float) -> float:
-    return 0.5 * x * (1 + math.tanh(math.sqrt(2 / math.pi) * (x + 0.044715 * math.pow(x, 3))))
+def gelu(x: Array) -> float:
+    return 0.5 * x * (1 + np.tanh(math.sqrt(2 / math.pi) * (x + 0.044715 * x**3)))
 
 
-def split_qkv(qkv: Tensor) -> tuple[Tensor, Tensor, Tensor]:
-    _, n = qkv.shape
-    if n % 3 != 0:
-        raise ValueError(f"QKV columns must be divisible by 3, got {qkv.shape}")
-    d = n // 3
-    return qkv.slice_cols(0, d), qkv.slice_cols(d, 2 * d), qkv.slice_cols(2 * d, 3 * d)
-
-
-def scale(t: Tensor, factor: float) -> Tensor:
-    return Tensor(t.shape, [x * factor for x in t.values])
-
-
-def concat_cols(tensors: list[Tensor]) -> Tensor:
-    m = tensors[0].shape[0]
-    out: list[float] = []
-    for i in range(m):
-        for t in tensors:
-            n = t.shape[1]
-            out.extend(t.values[i * n : (i + 1) * n])
-    return Tensor((m, sum(t.shape[1] for t in tensors)), out)
-
-
-def causal_mask(scores: Tensor, offset: int = 0) -> Tensor:
+def causal_mask(scores: Array, offset: int = 0) -> Array:
     """Mask future keys. `offset` is how many cached rows precede these queries."""
-    m, n = scores.shape
-    values = list(scores.values)
-    for i in range(m):
-        for j in range(i + 1 + offset, n):  # future positions
-            values[i * n + j] = float("-inf")
-    return Tensor(scores.shape, values)
+    m, n = scores.shape[-2:]
+    future = np.triu(np.ones((m, n), dtype=bool), k=1 + offset)
+    return np.where(future, -np.inf, scores)  # broadcasts over heads
 
 
-def logits_from_hidden(row: list[float], tensors: dict[str, Tensor]) -> list[float]:
+def logits_from_hidden(row: Array, tensors: dict[str, Tensor]) -> Array:
     """Apply the final layer norm and project one hidden row onto the vocabulary."""
     last = layer_norm_row(
-        Tensor((1, len(row)), list(row)), tensors["ln_f.weight"], tensors["ln_f.bias"]
+        Tensor((1, row.shape[0]), row[None, :]), tensors["ln_f.weight"], tensors["ln_f.bias"]
     ).row(0)
-    wte = tensors["wte.weight"]
-    return [math.sumprod(last, wte.row(t)) for t in range(wte.shape[0])]
+    return tensors["wte.weight"].values @ last  # (vocab,) one gemvr t in range(wte.shape[0])]
 
 
-def compute_logits(
-    tensors: dict[str, Tensor], config: dict[str, str], tokens: list[int]
-) -> list[float]:
+def compute_logits(tensors: dict[str, Tensor], config: dict[str, str], tokens: list[int]) -> Array:
     cache = empty_cache(config)
     rows = run_blocks(input_embeddings(tensors, tokens), tensors, config, cache)
     return logits_from_hidden(rows.row(rows.shape[0] - 1), tensors)
 
 
-def softmax_logits(logits: list[float], temperature: float) -> list[float]:
-    scaled = [x / temperature for x in logits]
-    peak = max(scaled)
-    exps = [math.exp(x - peak) for x in scaled]
-    total = sum(exps)
-    return [x / total for x in exps]
+def softmax_logits(logits: np.ndarray, temperature: float) -> np.ndarray:
+    return softmax(logits / temperature)
