@@ -77,6 +77,21 @@ def logits_command(tensors: dict[str, Tensor], config_path: str, tokens: list[in
     print(json.dumps(logits))
 
 
+def generate_command(
+    tensors: dict[str, Tensor], config_path: str, tokens: list[int], tokens_config_path: str
+) -> None:
+    config = json.loads(Path(config_path).read_text())
+    count = int(json.loads(Path(tokens_config_path).read_text())["count"])
+
+    new_ids: list[int] = []
+    for _ in range(count):
+        scores = compute_logits(tensors, config, tokens)
+        best = scores.index(max(scores))
+        tokens.append(best)
+        new_ids.append(best)
+    print(json.dumps(new_ids))
+
+
 def print_rows(tensor: Tensor) -> None:
     m, n = tensor.shape
     print(json.dumps([[tensor.values[i * n + j] for j in range(n)] for i in range(m)]))

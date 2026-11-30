@@ -37,6 +37,12 @@ def main():
     logits_parser.add_argument("--config", default="gpt2/config.json")
     logits_parser.add_argument("--tokens", required=True)
 
+    generate_parser = subparsers.add_parser("generate")
+    generate_parser.add_argument("--model", default="gpt2/model.safetensors")
+    generate_parser.add_argument("--config", default="gpt2/config.json")
+    generate_parser.add_argument("--tokens", required=True)
+    generate_parser.add_argument("--tokensconfig", default="gpt2/tokens.json")
+
     args = parser.parse_args()
 
     match args.command:
@@ -64,6 +70,16 @@ def main():
             from inference_engine.commands import logits_command
 
             logits_command(load_tensors(Path(args.model)), args.config, parse_tokens(args.tokens))
+
+        case "generate":
+            from inference_engine.commands import generate_command
+
+            generate_command(
+                load_tensors(Path(args.model)),
+                args.config,
+                parse_tokens(args.tokens),
+                args.tokensconfig,
+            )
 
 
 if __name__ == "__main__":
