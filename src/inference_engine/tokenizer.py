@@ -1,3 +1,4 @@
+import itertools
 import json
 import re
 from pathlib import Path
@@ -44,7 +45,7 @@ class Tokenizer:
             return self._cache[word]
         parts = list(word)
         while len(parts) > 1:
-            best = min(zip(parts, parts[1:]), key=lambda p: self.ranks.get(p, float("inf")))
+            best = min(itertools.pairwise(parts), key=lambda p: self.ranks.get(p, float("inf")))
             if best not in self.ranks:
                 break
             a, b = best

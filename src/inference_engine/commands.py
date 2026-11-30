@@ -2,6 +2,7 @@ import codecs
 import json
 import random
 import sys
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -113,8 +114,14 @@ def stream_ids(
     cache = empty_cache(config)
     rows = run_blocks(input_embeddings(tensors, tokens), tensors, config, cache)
 
+    repetition_penalty = 1.2
     for step in range(count):
         scores = logits_from_hidden(rows.row(-1), tensors)
+
+        seen = np.unique(tokens[-64:])
+        s = scores[seen]
+        scores[seen] = np.where(s > 0, s / repetition_penalty, s * repetition_penalty)
+
         if temperature is None:
             best = int(np.argmax(scores))  # greedy, first max = lower id wins ties
         else:
@@ -177,11 +184,27 @@ def text_command(
     rng = random.Random(seed)
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")  # tokens can split a char
     print(prompt, end="", flush=True)
+    start = time.perf_counter()
+    first = None
+    n = 0
     for token_id in stream_ids(tensors, config, ids, count, temperature, top_p, rng.random):
+        if first is None:
+            first = time.perf_counter()  # first yield = prompt processed (prefill done)
+
         if token_id == EOT:
             break
+        n += 1
         print(decoder.decode(tok.token_bytes(token_id)), end="", flush=True)
+
+    end = time.perf_counter()
     print(decoder.decode(b"", final=True))
+
+    if first is not None and n > 1:
+        print(
+            "\n",
+            f"{(n - 1) / (end - first):.1f} tok/s over {n} tokens",
+            file=sys.stderr,
+        )
 
 
 def embed_command(tensors: dict[str, Tensor], tokens: list[int]) -> None:
