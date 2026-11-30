@@ -52,6 +52,10 @@ def main():
     generate_parser.add_argument("--ids")
     generate_parser.add_argument("--tokens")
     generate_parser.add_argument("--tokensconfig", default="gpt2/tokens.json")
+    generate_parser.add_argument("--count", type=int, default=50)
+    generate_parser.add_argument("--temperature", type=float, default=0.8)
+    generate_parser.add_argument("--top-p", type=float, default=0.9)
+    generate_parser.add_argument("--seed", type=int)
 
     args = parser.parse_args()
 
@@ -91,8 +95,20 @@ def main():
             logits_command(load_tensors(Path(model_path)), config_path, parse_tokens(ids))
 
         case "generate":
-            from inference_engine.commands import generate_command
+            from inference_engine.commands import generate_command, text_command
 
+            if len(args.files) == 1 and args.ids is None and args.tokens is None:
+                text_command(
+                    load_tensors(Path(args.model)),
+                    args.config,
+                    Path(args.model).parent,
+                    args.files[0],
+                    args.count,
+                    args.temperature,
+                    args.top_p,
+                    args.seed,
+                )
+                return
             if args.files:
                 if len(args.files) != 4:
                     parser.error("generate expects: <model> <config> <ids.json> <tokens.json>")

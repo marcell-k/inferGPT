@@ -166,7 +166,7 @@ def sample_token(logits: Array, temperature: float, top_p: float, r: float) -> i
 
 
 # --- helpers ---
-def gelu(x: Array) -> float:
+def gelu(x: Array) -> Array:
     return 0.5 * x * (1 + np.tanh(math.sqrt(2 / math.pi) * (x + 0.044715 * x**3)))
 
 
@@ -182,7 +182,7 @@ def logits_from_hidden(row: Array, tensors: dict[str, Tensor]) -> Array:
     last = layer_norm_row(
         Tensor((1, row.shape[0]), row[None, :]), tensors["ln_f.weight"], tensors["ln_f.bias"]
     ).row(0)
-    return tensors["wte.weight"].values @ last  # (vocab,) one gemvr t in range(wte.shape[0])]
+    return tensors["wte.weight"].values @ last  # (vocab,) one gemv
 
 
 def compute_logits(tensors: dict[str, Tensor], config: dict[str, str], tokens: list[int]) -> Array:
