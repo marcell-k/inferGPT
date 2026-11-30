@@ -110,8 +110,8 @@ class Tensor:
         return cls((len(rows), width), [float(v) for row in rows for v in row])
 
 
-def input_embeddings(tensors: dict[str, Tensor], tokens: list[int]) -> Tensor:
-    """Hidden state at layer 0, often called residual stream."""
+def input_embeddings(tensors: dict[str, Tensor], tokens: list[int], start: int = 0) -> Tensor:
+    """Hidden state at layer 0 for tokens placed from position `start` onward."""
     wte = tensors["wte.weight"]
     wpe = tensors["wpe.weight"]
     d = wte.shape[1]
@@ -119,6 +119,6 @@ def input_embeddings(tensors: dict[str, Tensor], tokens: list[int]) -> Tensor:
     values: list[float] = []
     for i, tok in enumerate(tokens):
         token_vector = wte.values[tok * d : (tok + 1) * d]
-        position_vector = wpe.values[i * d : (i + 1) * d]
+        position_vector = wpe.values[(start + i) * d : (start + i + 1) * d]
         values.extend(t + p for t, p in zip(token_vector, position_vector, strict=True))
     return Tensor(shape=(len(tokens), d), values=values)

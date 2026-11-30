@@ -2,9 +2,26 @@ import math
 
 from inference_engine.tensor import Tensor, input_embeddings
 
+type LayerCache = tuple[list[list[float]], list[list[float]]]
+type KVCache = list[LayerCache]
+
+
+def empty_cache(config: dict[str, str]) -> KVCache:
+    """One pair of per-head key/value lists for each layer."""
+    n_layer = int(config["n_layer"])
+    n_heads = int(config["n_head"])
+    return [([[] for _ in range(n_heads)], [[] for _ in range(n_heads)]) for _ in range(n_layer)]
+
 
 def attention(
-    x: Tensor, c_attn_w: Tensor, c_attn_b: Tensor, c_proj_w: Tensor, c_proj_b: Tensor, n_heads: int
+    x: Tensor,
+    keys: list[list[float]],
+    values: list[list[float]],
+    c_attn_w: Tensor,
+    c_attn_b: Tensor,
+    c_proj_w: Tensor,
+    c_proj_b: Tensor,
+    n_heads: int,
 ) -> Tensor:
     _, d = x.shape
     if d % n_heads != 0:
@@ -16,9 +33,19 @@ def attention(
     outputs = []
     for h in range(n_heads):
         lo, hi = h * d_head, (h + 1) * d_head
-        outputs.append(
-            causal_attention(q.slice_cols(lo, hi), k.slice_cols(lo, hi), v.slice_cols(lo, hi))
-        )  # each (seq, d_head)
+        head_keys = keys[h]
+        head_values = values[h]
+        cache_len = len(head_keys)
+
+        for i in range(x.shape[0]):
+            head_keys.append(k.row(i)[lo:hi])
+            head_values.append(v.row(i)[lo:hi])
+
+        # Score the new rows against every cached key, including their own.
+        all_keys = Tensor.from_rows(head_keys)
+        head_scores = scale(q.slice_cols(lo, hi) @ all_keys.T, 1 / math.sqrt(d_head))
+        weights = softmax_rows(causal_mask(head_scores, cache_len))
+        outputs.append(weights @ Tensor.from_rows(head_values))  # (seq, d_head)
 
     merged = concat_cols(outputs)  # (seq, d)
     return merged @ c_proj_w + c_proj_b
@@ -42,6 +69,8 @@ def mlp(
 
 def block(
     x: Tensor,
+    keys: list[list[float]],
+    values: list[list[float]],
     ln_1_w: Tensor,
     ln_1_b: Tensor,
     attn_w: Tensor,
@@ -58,17 +87,48 @@ def block(
 ) -> Tensor:
     """One GPT-2 block: attention then MLP, each on a normalized copy with a residual add."""
     x = x + attention(
-        layer_norm_row(x, ln_1_w, ln_1_b), attn_w, attn_b, attn_proj_w, attn_proj_b, n_heads
+        layer_norm_row(x, ln_1_w, ln_1_b),
+        keys,
+        values,
+        attn_w,
+        attn_b,
+        attn_proj_w,
+        attn_proj_b,
+        n_heads,
     )  # (seq, n_embd)
     return mlp(x, ln_2_w, ln_2_b, fc_w, fc_b, mlp_proj_w, mlp_proj_b)  # (seq, n_embd)
 
 
-def causal_attention(q: Tensor, k: Tensor, v: Tensor) -> Tensor:
-    """One head: (seq, d_head) x3 -> (seq, d_head)."""
-    d_head = q.shape[1]
-    scores = scale(q @ k.T, 1 / math.sqrt(d_head))  # (seq, seq)
-    weights = softmax_rows(causal_mask(scores))
-    return weights @ v
+def run_blocks(
+    rows: Tensor, tensors: dict[str, Tensor], config: dict[str, str], cache: KVCache
+) -> Tensor:
+    """Run new rows through every layer, extending each layer's key/value cache."""
+    n_layer = int(config["n_layer"])
+    n_heads = int(config["n_head"])
+
+    for i in range(n_layer):
+        p = f"h.{i}."
+        keys, values = cache[i]
+        rows = block(
+            rows,
+            keys,
+            values,
+            tensors[p + "ln_1.weight"],
+            tensors[p + "ln_1.bias"],
+            tensors[p + "attn.c_attn.weight"],
+            tensors[p + "attn.c_attn.bias"],
+            tensors[p + "attn.c_proj.weight"],
+            tensors[p + "attn.c_proj.bias"],
+            tensors[p + "ln_2.weight"],
+            tensors[p + "ln_2.bias"],
+            tensors[p + "mlp.c_fc.weight"],
+            tensors[p + "mlp.c_fc.bias"],
+            tensors[p + "mlp.c_proj.weight"],
+            tensors[p + "mlp.c_proj.bias"],
+            n_heads=n_heads,
+        )
+
+    return rows
 
 
 def softmax_rows(tensor: Tensor) -> Tensor:
@@ -154,46 +214,31 @@ def concat_cols(tensors: list[Tensor]) -> Tensor:
     return Tensor((m, sum(t.shape[1] for t in tensors)), out)
 
 
-def causal_mask(scores: Tensor) -> Tensor:
+def causal_mask(scores: Tensor, offset: int = 0) -> Tensor:
+    """Mask future keys. `offset` is how many cached rows precede these queries."""
     m, n = scores.shape
     values = list(scores.values)
     for i in range(m):
-        for j in range(i + 1, n):  # future positions
+        for j in range(i + 1 + offset, n):  # future positions
             values[i * n + j] = float("-inf")
     return Tensor(scores.shape, values)
+
+
+def logits_from_hidden(row: list[float], tensors: dict[str, Tensor]) -> list[float]:
+    """Apply the final layer norm and project one hidden row onto the vocabulary."""
+    last = layer_norm_row(
+        Tensor((1, len(row)), list(row)), tensors["ln_f.weight"], tensors["ln_f.bias"]
+    ).row(0)
+    wte = tensors["wte.weight"]
+    return [math.sumprod(last, wte.row(t)) for t in range(wte.shape[0])]
 
 
 def compute_logits(
     tensors: dict[str, Tensor], config: dict[str, str], tokens: list[int]
 ) -> list[float]:
-    n_layer = int(config["n_layer"])
-    n_heads = int(config["n_head"])
-
-    rows = input_embeddings(tensors, tokens)
-    for i in range(n_layer):
-        p = f"h.{i}."
-        rows = block(
-            rows,
-            tensors[p + "ln_1.weight"],
-            tensors[p + "ln_1.bias"],
-            tensors[p + "attn.c_attn.weight"],
-            tensors[p + "attn.c_attn.bias"],
-            tensors[p + "attn.c_proj.weight"],
-            tensors[p + "attn.c_proj.bias"],
-            tensors[p + "ln_2.weight"],
-            tensors[p + "ln_2.bias"],
-            tensors[p + "mlp.c_fc.weight"],
-            tensors[p + "mlp.c_fc.bias"],
-            tensors[p + "mlp.c_proj.weight"],
-            tensors[p + "mlp.c_proj.bias"],
-            n_heads=n_heads,
-        )
-
-    last_row = Tensor((1, rows.shape[1]), rows.row(len(tokens) - 1))
-    last = layer_norm_row(last_row, tensors["ln_f.weight"], tensors["ln_f.bias"]).row(0)
-    wte = tensors["wte.weight"]
-    logits = [math.sumprod(last, wte.row(t)) for t in range(wte.shape[0])]
-    return logits
+    cache = empty_cache(config)
+    rows = run_blocks(input_embeddings(tensors, tokens), tensors, config, cache)
+    return logits_from_hidden(rows.row(rows.shape[0] - 1), tensors)
 
 
 def softmax_logits(logits: list[float], temperature: float) -> list[float]:

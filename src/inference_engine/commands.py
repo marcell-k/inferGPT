@@ -2,7 +2,15 @@ import json
 import sys
 from pathlib import Path
 
-from inference_engine.model import attention, block, compute_logits, sample_token
+from inference_engine.model import (
+    attention,
+    block,
+    compute_logits,
+    empty_cache,
+    logits_from_hidden,
+    run_blocks,
+    sample_token,
+)
 from inference_engine.tensor import Tensor, input_embeddings
 
 
@@ -29,8 +37,12 @@ def attn_command(tensors: dict[str, Tensor], config_path: str, layer: int, input
     x = Tensor.from_rows(rows)
 
     p = f"h.{layer}.attn."
+    keys: list[list[float]] = [[] for _ in range(n_heads)]
+    values: list[list[float]] = [[] for _ in range(n_heads)]
     out = attention(
         x,
+        keys,
+        values,
         tensors[p + "c_attn.weight"],
         tensors[p + "c_attn.bias"],
         tensors[p + "c_proj.weight"],
@@ -52,8 +64,12 @@ def block_command(
     x = Tensor.from_rows(rows)
 
     p = f"h.{layer}."
+    keys: list[list[float]] = [[] for _ in range(n_heads)]
+    values: list[list[float]] = [[] for _ in range(n_heads)]
     out = block(
         x,
+        keys,
+        values,
         tensors[p + "ln_1.weight"],
         tensors[p + "ln_1.bias"],
         tensors[p + "attn.c_attn.weight"],
@@ -90,15 +106,25 @@ def generate_command(
     # Only touch stdin when actually sampling: greedy runs must work with no stdin.
     randoms = [float(x) for x in sys.stdin.read().split()] if temperature is not None else []
 
+    # Cache the prompt once, then only feed the newly generated rows back through.
+    cache = empty_cache(config)
+    rows = run_blocks(input_embeddings(tensors, tokens), tensors, config, cache)
+
     new_ids: list[int] = []
     for step in range(count):
-        scores = compute_logits(tensors, config, tokens)
+        scores = logits_from_hidden(rows.row(rows.shape[0] - 1), tensors)
         if temperature is None:
             best = scores.index(max(scores))  # greedy, lower id wins ties
         else:
             best = sample_token(scores, float(temperature), top_p, randoms[step])
-        tokens.append(best)
         new_ids.append(best)
+
+        if step == count - 1:
+            break  # the last new id is never fed back in
+
+        position = len(tokens)
+        tokens.append(best)
+        rows = run_blocks(input_embeddings(tensors, [best], start=position), tensors, config, cache)
 
     print(json.dumps(new_ids))
 
