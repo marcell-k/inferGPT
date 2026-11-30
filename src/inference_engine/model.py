@@ -101,6 +101,32 @@ def layer_norm_row(tensor: Tensor, weight: Tensor, bias: Tensor) -> Tensor:
     return Tensor(tensor.shape, out)
 
 
+def sample_token(logits: list[float], temperature: float, top_p: float, r: float) -> int:
+    p = softmax_logits(logits, temperature)
+
+    # Highest probability first; lower id first on a tie. Tokens with p == 0
+    # can never be selected; dropping them makes top_p == 1 match the note.
+    order = sorted((i for i, x in enumerate(p) if x > 0), key=lambda i: (-p[i], i))
+
+    # Nucleus: smallest prefix with cumulative >= top_p.
+    total = 0.0
+    n = 0
+    for i in order:
+        total += p[i]
+        n += 1
+        if total >= top_p:
+            break
+
+    # Sample over kept prefix. Scale r, skip renormalizing.
+    target = r * total
+    running = 0.0
+    for i in order[:n]:
+        running += p[i]
+        if running > target:  # strict >, per spec
+            return i
+    return order[n - 1]  # guard for r near 1.0
+
+
 # --- helpers ---
 def gelu(x: float) -> float:
     return 0.5 * x * (1 + math.tanh(math.sqrt(2 / math.pi) * (x + 0.044715 * math.pow(x, 3))))
@@ -168,3 +194,11 @@ def compute_logits(
     wte = tensors["wte.weight"]
     logits = [math.sumprod(last, wte.row(t)) for t in range(wte.shape[0])]
     return logits
+
+
+def softmax_logits(logits: list[float], temperature: float) -> list[float]:
+    scaled = [x / temperature for x in logits]
+    peak = max(scaled)
+    exps = [math.exp(x - peak) for x in scaled]
+    total = sum(exps)
+    return [x / total for x in exps]

@@ -1,7 +1,8 @@
 import json
+import sys
 from pathlib import Path
 
-from inference_engine.model import attention, block, compute_logits
+from inference_engine.model import attention, block, compute_logits, sample_token
 from inference_engine.tensor import Tensor, input_embeddings
 
 
@@ -81,14 +82,24 @@ def generate_command(
     tensors: dict[str, Tensor], config_path: str, tokens: list[int], tokens_config_path: str
 ) -> None:
     config = json.loads(Path(config_path).read_text())
-    count = int(json.loads(Path(tokens_config_path).read_text())["count"])
+    settings = json.loads(Path(tokens_config_path).read_text())
+    count = int(settings["count"])
+    temperature = settings.get("temperature")
+    top_p = float(settings.get("top_p", 1.0))
+
+    # Only touch stdin when actually sampling: greedy runs must work with no stdin.
+    randoms = [float(x) for x in sys.stdin.read().split()] if temperature is not None else []
 
     new_ids: list[int] = []
-    for _ in range(count):
+    for step in range(count):
         scores = compute_logits(tensors, config, tokens)
-        best = scores.index(max(scores))
+        if temperature is None:
+            best = scores.index(max(scores))  # greedy, lower id wins ties
+        else:
+            best = sample_token(scores, float(temperature), top_p, randoms[step])
         tokens.append(best)
         new_ids.append(best)
+
     print(json.dumps(new_ids))
 
 
