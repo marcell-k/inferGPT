@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from inference_engine.model import attention, block
+from inference_engine.model import attention, block, compute_logits
 from inference_engine.tensor import Tensor, input_embeddings
 
 
@@ -69,6 +69,12 @@ def block_command(
     )
 
     print_rows(out)
+
+
+def logits_command(tensors: dict[str, Tensor], config_path: str, tokens: list[int]) -> None:
+    config = json.loads(Path(config_path).read_text())
+    logits = compute_logits(tensors, config, tokens)
+    print(json.dumps(logits))
 
 
 def print_rows(tensor: Tensor) -> None:

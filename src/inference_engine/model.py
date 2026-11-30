@@ -1,6 +1,6 @@
 import math
 
-from inference_engine.tensor import Tensor
+from inference_engine.tensor import Tensor, input_embeddings
 
 
 def attention(
@@ -135,3 +135,36 @@ def causal_mask(scores: Tensor) -> Tensor:
         for j in range(i + 1, n):  # future positions
             values[i * n + j] = float("-inf")
     return Tensor(scores.shape, values)
+
+
+def compute_logits(
+    tensors: dict[str, Tensor], config: dict[str, str], tokens: list[int]
+) -> list[float]:
+    n_layer = int(config["n_layer"])
+    n_heads = int(config["n_head"])
+
+    rows = input_embeddings(tensors, tokens)
+    for i in range(n_layer):
+        p = f"h.{i}."
+        rows = block(
+            rows,
+            tensors[p + "ln_1.weight"],
+            tensors[p + "ln_1.bias"],
+            tensors[p + "attn.c_attn.weight"],
+            tensors[p + "attn.c_attn.bias"],
+            tensors[p + "attn.c_proj.weight"],
+            tensors[p + "attn.c_proj.bias"],
+            tensors[p + "ln_2.weight"],
+            tensors[p + "ln_2.bias"],
+            tensors[p + "mlp.c_fc.weight"],
+            tensors[p + "mlp.c_fc.bias"],
+            tensors[p + "mlp.c_proj.weight"],
+            tensors[p + "mlp.c_proj.bias"],
+            n_heads=n_heads,
+        )
+
+    last_row = Tensor((1, rows.shape[1]), rows.row(len(tokens) - 1))
+    last = layer_norm_row(last_row, tensors["ln_f.weight"], tensors["ln_f.bias"]).row(0)
+    wte = tensors["wte.weight"]
+    logits = [math.sumprod(last, wte.row(t)) for t in range(wte.shape[0])]
+    return logits

@@ -32,6 +32,11 @@ def main():
     block_parser.add_argument("--layer", type=int, required=True)
     block_parser.add_argument("--input", required=True)
 
+    logits_parser = subparsers.add_parser("logits")
+    logits_parser.add_argument("--model", default="gpt2/model.safetensors")
+    logits_parser.add_argument("--config", default="gpt2/config.json")
+    logits_parser.add_argument("--tokens", required=True)
+
     args = parser.parse_args()
 
     match args.command:
@@ -54,6 +59,11 @@ def main():
             from inference_engine.commands import block_command
 
             block_command(load_tensors(Path(args.model)), args.config, args.layer, args.input)
+
+        case "logits":
+            from inference_engine.commands import logits_command
+
+            logits_command(load_tensors(Path(args.model)), args.config, parse_tokens(args.tokens))
 
 
 if __name__ == "__main__":
